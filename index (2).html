@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no">
+<title>StuntWatch — AI Fall Tracker</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Teko:wght@500;600;700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          ink: '#0B0F14', panel: '#121821', panel2: '#17202B', line: '#232E3B',
+          amber: '#F5B942', danger: '#FF4757', ok: '#33D69F', muted: '#8AA0B4', paper: '#F2F5F7',
+        },
+        fontFamily: { display: ['"Teko"', 'sans-serif'], body: ['"Inter"', 'sans-serif'] },
+      }
+    }
+  }
+</script>
+
+<style>
+  html, body { background:#0B0F14; }
+  * { -webkit-tap-highlight-color: transparent; }
+  .tnum { font-variant-numeric: tabular-nums; }
+
+  input[type="range"] { -webkit-appearance: none; height: 4px; border-radius: 999px; background: #232E3B; }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 16px; height: 16px; border-radius: 999px;
+    background: #F5B942; cursor: pointer; border: 2px solid #0B0F14;
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 16px; height: 16px; border-radius: 999px; background: #F5B942; border: 2px solid #0B0F14; cursor: pointer;
+  }
+
+  #flash {
+    position: absolute; inset: 0; background: #FF4757;
+    opacity: 0; pointer-events: none; transition: opacity 120ms ease-out;
+  }
+  #flash.hit { opacity: 0.5; transition: opacity 40ms ease-out; }
+
+  .ring-wrap { position: relative; width: 208px; height: 208px; }
+  .ring-wrap svg { transform: rotate(-90deg); }
+  .ring-track { stroke: #1E2733; }
+  .ring-sweep {
+    stroke: var(--ring-color, #33D69F); stroke-linecap: round;
+    transition: stroke 300ms ease, stroke-dashoffset 300ms ease;
+    filter: drop-shadow(0 0 6px var(--ring-color, #33D69F));
+  }
+  .ring-pulse {
+    position: absolute; inset: 0; border-radius: 9999px;
+    box-shadow: 0 0 0 0 var(--ring-color, #33D69F);
+    animation: pulse 1.8s ease-out infinite;
+  }
+  [data-state="fall"] .ring-pulse { animation-duration: 0.6s; }
+  [data-state="cooldown"] .ring-pulse { animation-duration: 1s; }
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ring-color) 55%, transparent); }
+    70%  { box-shadow: 0 0 0 22px transparent; }
+    100% { box-shadow: 0 0 0 0 transparent; }
+  }
+
+  .dot { animation: breathe 1.6s ease-in-out infinite; }
+  @keyframes breathe { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
+  .scan-in { animation: scanIn 420ms ease-out; }
+  @keyframes scanIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-thumb { background: #232E3B; border-radius: 4px; }
+
+  #overlay { touch-action: none; }
+</style>
+</head>
+
+<body class="font-body bg-ink text-paper min-h-screen flex flex-col items-center pb-12">
+
+  <header class="w-full max-w-md px-5 pt-8 pb-4">
+    <p class="text-[11px] tracking-[0.28em] text-amber font-semibold uppercase">Motion Tracker · On-Device</p>
+    <h1 class="font-display text-6xl leading-none font-semibold tracking-wide mt-1">STUNT<span class="text-amber">WATCH</span></h1>
+    <p class="text-muted text-sm mt-2 leading-snug">Box each figure, lock their stances, and every confirmed fall scores <span class="text-paper font-medium">+10</span>.</p>
+  </header>
+
+  <main class="w-full max-w-md px-5 flex flex-col gap-5">
+
+    <section class="relative w-full aspect-[3/4] rounded-2xl overflow-hidden bg-black border border-line">
+      <video id="video" class="absolute inset-0 w-full h-full object-cover" playsinline muted></video>
+      <canvas id="overlay" class="absolute inset-0 w-full h-full object-cover"></canvas>
+      <div id="flash" class="absolute inset-0"></div>
+
+      <div class="absolute top-3 left-3 flex items-center gap-2 bg-black/55 backdrop-blur px-3 py-1.5 rounded-full border border-white/10">
+        <span id="statusDot" class="w-2 h-2 rounded-full bg-muted dot"></span>
+        <span id="statusText" class="text-xs font-semibold tracking-wide uppercase">Camera Off</span>
+      </div>
+      <div class="absolute top-3 right-3 bg-black/55 backdrop-blur px-3 py-1.5 rounded-full border border-white/10">
+        <span class="text-xs text-muted">Takes </span><span id="fallCount" class="text-xs font-semibold">0</span>
+      </div>
+
+      <div id="hintBar" class="hidden absolute bottom-3 left-3 right-3 bg-black/70 backdrop-blur rounded-xl p-2.5 border border-white/10">
+        <p id="hintText" class="text-xs text-muted leading-tight text-center"></p>
+      </div>
+
+      <div id="idleOverlay" class="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/85 px-8 text-center">
+        <div class="w-14 h-14 rounded-full border border-line flex items-center justify-center">
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6 text-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/>
+          </svg>
+        </div>
+        <p id="idleTitle" class="font-display text-2xl tracking-wide">CAMERA STANDS BY</p>
+        <p id="idleMsg" class="text-muted text-sm max-w-[28ch]">Start the camera, box each figure, then lock their stances. Runs entirely on your device — nothing is uploaded.</p>
+      </div>
+    </section>
+
+    <section class="flex gap-3">
+      <button id="startBtn" class="flex-1 bg-amber text-ink font-semibold text-sm uppercase tracking-wide rounded-xl py-3.5 active:scale-[0.98] transition">Start Camera</button>
+      <button id="stopBtn" class="hidden flex-1 bg-panel2 border border-line text-paper font-semibold text-sm uppercase tracking-wide rounded-xl py-3.5 active:scale-[0.98] transition">Stop Camera</button>
+      <button id="resetScoreBtn" class="w-14 flex items-center justify-center bg-panel2 border border-line rounded-xl active:scale-[0.98] transition" title="Reset score">
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+        </svg>
+      </button>
+    </section>
+
+    <section class="flex gap-3">
+      <button id="addFigureBtn" class="flex-1 bg-panel2 border border-line text-paper font-semibold text-sm uppercase tracking-wide rounded-xl py-3 active:scale-[0.98] transition">+ Add Figure</button>
+      <button id="lockBtn" class="flex-1 bg-panel2 border border-line text-muted font-semibold text-sm uppercase tracking-wide rounded-xl py-3 active:scale-[0.98] transition" disabled>Lock Stances</button>
+    </section>
+
+    <section id="figuresSection" class="hidden bg-panel border border-line rounded-2xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <p class="text-[11px] tracking-[0.28em] text-muted font-semibold uppercase">Figures</p>
+        <button id="clearFiguresBtn" class="text-[11px] text-muted underline">Clear all</button>
+      </div>
+      <ul id="figureList" class="flex flex-col gap-2"></ul>
+      <p class="text-xs text-muted mt-3 leading-snug">Tip: draw each box a little larger than the figure's footprint, so it still fully covers where the figure lands when it topples. Tap a name to rename it.</p>
+    </section>
+
+    <section class="bg-panel border border-line rounded-2xl p-4">
+      <div class="flex items-center justify-between mb-2">
+        <p class="text-[11px] tracking-[0.28em] text-muted font-semibold uppercase">Sensitivity</p>
+        <span id="sensVal" class="text-xs text-amber font-semibold tnum">55</span>
+      </div>
+      <input id="sensSlider" type="range" min="1" max="100" value="55" class="w-full">
+      <p class="text-xs text-muted mt-2 leading-snug">Higher catches subtler tips but risks false triggers from lighting/shadow. Watch each figure's live diff % below and set sensitivity so a still scene reads near 0% and a real fall spikes well above it.</p>
+    </section>
+
+    <section class="bg-panel border border-line rounded-2xl py-7 flex flex-col items-center">
+      <p class="text-[11px] tracking-[0.28em] text-muted font-semibold uppercase mb-3">Take Score</p>
+      <div id="ringWrap" class="ring-wrap" data-state="idle">
+        <div class="ring-pulse"></div>
+        <svg width="208" height="208" viewBox="0 0 208 208">
+          <circle class="ring-track" cx="104" cy="104" r="92" fill="none" stroke-width="10"/>
+          <circle id="ringSweep" class="ring-sweep" cx="104" cy="104" r="92" fill="none" stroke-width="10" stroke-dasharray="578" stroke-dashoffset="578"/>
+        </svg>
+        <div class="absolute inset-0 flex flex-col items-center justify-center">
+          <span id="score" class="tnum font-display text-7xl font-semibold leading-none">0</span>
+          <span class="text-[11px] tracking-[0.3em] text-muted font-semibold mt-1">PTS</span>
+        </div>
+      </div>
+      <p id="bigStatus" class="font-display text-2xl tracking-wide mt-4 text-muted">STANDING BY</p>
+    </section>
+
+    <section class="bg-panel border border-line rounded-2xl p-4">
+      <p class="text-[11px] tracking-[0.28em] text-muted font-semibold uppercase mb-3">Take Log</p>
+      <ul id="log" class="flex flex-col gap-2">
+        <li data-placeholder="true" class="text-sm text-muted">No takes recorded yet. Land a fall to start the log.</li>
+      </ul>
+    </section>
+
+  </main>
+
+<script>
+(() => {
+  // ---------- DOM ----------
+  const video = document.getElementById('video');
+  const overlay = document.getElementById('overlay');
+  const octx = overlay.getContext('2d');
+  const flashEl = document.getElementById('flash');
+  const idleOverlay = document.getElementById('idleOverlay');
+  const idleTitle = document.getElementById('idleTitle');
+  const idleMsg = document.getElementById('idleMsg');
+  const hintBar = document.getElementById('hintBar');
+  const hintText = document.getElementById('hintText');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const resetScoreBtn = document.getElementById('resetScoreBtn');
+  const addFigureBtn = document.getElementById('addFigureBtn');
+  const lockBtn = document.getElementById('lockBtn');
+  const clearFiguresBtn = document.getElementById('clearFiguresBtn');
+  const figuresSection = document.getElementById('figuresSection');
+  const figureList = document.getElementById('figureList');
+  const statusDot = document.getElementById('statusDot');
+  const statusText = document.getElementById('statusText');
+  const bigStatus = document.getElementById('bigStatus');
+  const scoreEl = document.getElementById('score');
+  const fallCountEl = document.getElementById('fallCount');
+  const ringWrap = document.getElementById('ringWrap');
+  const ringSweep = document.getElementById('ringSweep');
+  const logEl = document.getElementById('log');
+  const sensSlider = document.getElementById('sensSlider');
+  const sensVal = document.getElementById('sensVal');
+
+  const RING_CIRC = 578;
+
+  // ---------- Processing canvas (downsampled, off-screen) ----------
+  const PROC_W = 180, PROC_H = 240; // 3:4, matches preview aspect
+  const proc = document.createElement('canvas');
+  proc.width = PROC_W; proc.height = PROC_H;
+  const pctx = proc.getContext('2d', { willReadFrequently: true });
+
+  // ---------- Tunable thresholds ----------
+  let diffThreshold = 34;              // per-pixel luminance delta to count as "changed"
+  const MIN_BLOB_RATIO   = 0.02;       // min changed fraction (of that figure's box) before we trust a bbox
+  const RATIO_SPIKE_STRONG = 0.22;     // big sudden change alone is enough to call a fall
+  const RATIO_SPIKE_WEAK   = 0.10;     // smaller change + wide/flat shape is also enough
+  const HORIZONTAL_ASPECT  = 1.05;     // changed-region bbox wider than tall = lying down
+  const RETURN_RATIO     = 0.045;      // below this = matches locked stance again
+  const RETURN_HOLD_MS   = 700;
+  const COOLDOWN_MS      = 2000;
+  const HISTORY_WINDOW_MS = 1000;
+  const ADAPT_ALPHA      = 0.01;       // slow drift correction while standing still
+  const CALIBRATION_FRAMES = 8;
+
+  const STATE_META = {
+    standing: { label: 'Standing', color: '#33D69F', dot: 'bg-ok' },
+    fall:     { label: 'Fall!',    color: '#FF4757', dot: 'bg-danger' },
+    cooldown: { label: 'Cooldown', color: '#F5B942', dot: 'bg-amber' },
+    down:     { label: 'Reset me', color: '#F5B942', dot: 'bg-amber' },
+  };
+
+  // ---------- Global state ----------
+  let stream = null;
+  let cameraLive = false;
+  let rafId = null;
+  let audioCtx = null;
+  let score = 0;
+  let fallCount = 0;
+  let figures = []; // { id, name, rect:{x,y,w,h} normalized 0-1, ref, procRect, state, history, cooldownEnd, returnSince, lastRatio, lastBBox, fallCount }
+  let nextId = 1;
+
+  let addMode = false;
+  let dragging = false;
+  let dragStart = null, dragCurrent = null;
+  let locking = false;
+
+  // ---------- UI helpers ----------
+  function setBigStatus(text, color) {
+    bigStatus.textContent = text;
+    bigStatus.style.color = color || '#F2F5F7';
+  }
+
+  function updateAggregateStatus() {
+    if (!cameraLive) { setBigStatus('STANDING BY', '#8AA0B4'); ringWrap.dataset.state = 'idle'; ringWrap.style.setProperty('--ring-color', '#8AA0B4'); statusText.textContent = 'Camera Off'; statusDot.className = 'w-2 h-2 rounded-full dot bg-muted'; return; }
+    const uncalibrated = figures.some(f => !f.ref);
+    if (figures.length === 0) { setBigStatus('ADD A FIGURE', '#8AA0B4'); ringWrap.dataset.state = 'idle'; ringWrap.style.setProperty('--ring-color', '#8AA0B4'); statusText.textContent = 'Setup'; statusDot.className = 'w-2 h-2 rounded-full dot bg-muted'; return; }
+    if (uncalibrated) { setBigStatus('LOCK STANCES', '#8AA0B4'); ringWrap.dataset.state = 'idle'; ringWrap.style.setProperty('--ring-color', '#8AA0B4'); statusText.textContent = 'Setup'; statusDot.className = 'w-2 h-2 rounded-full dot bg-muted'; return; }
+
+    const anyFall = figures.some(f => f.state === 'fall');
+    const anyCooldown = figures.some(f => f.state === 'cooldown');
+    const anyDown = figures.some(f => f.state === 'down');
+    let state, label, color;
+    if (anyFall) { state = 'fall'; label = 'FALL DETECTED!'; color = '#FF4757'; }
+    else if (anyCooldown) { state = 'cooldown'; label = 'COOLING DOWN'; color = '#F5B942'; }
+    else if (anyDown) { state = 'down'; label = `${figures.filter(f=>f.state==='down').length} DOWN — RESET`; color = '#F5B942'; }
+    else { state = 'standing'; label = 'ALL STANDING'; color = '#33D69F'; }
+    setBigStatus(label, '#F2F5F7');
+    ringWrap.dataset.state = state;
+    ringWrap.style.setProperty('--ring-color', color);
+    statusText.textContent = STATE_META[state] ? STATE_META[state].label : 'Live';
+    statusDot.className = `w-2 h-2 rounded-full dot ${STATE_META[state] ? STATE_META[state].dot : 'bg-ok'}`;
+  }
+
+  function updateScoreUI() {
+    scoreEl.textContent = score;
+    fallCountEl.textContent = fallCount;
+    const pct = Math.min(1, (fallCount % 10) / 10 || (fallCount > 0 ? 1 : 0));
+    ringSweep.style.strokeDashoffset = RING_CIRC - pct * RING_CIRC;
+    scoreEl.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.12)' }, { transform: 'scale(1)' }], { duration: 320, easing: 'ease-out' });
+  }
+
+  function flashScreen() {
+    flashEl.classList.add('hit');
+    setTimeout(() => flashEl.classList.remove('hit'), 160);
+  }
+
+  function playBeep() {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const now = audioCtx.currentTime;
+      [880, 1320].forEach((freq, i) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'square'; osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, now + i * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.09 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.09 + 0.14);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(now + i * 0.09); osc.stop(now + i * 0.09 + 0.16);
+      });
+    } catch (e) {}
+  }
+
+  function logTake(f) {
+    if (logEl.children.length === 1 && logEl.children[0].dataset.placeholder) logEl.innerHTML = '';
+    const li = document.createElement('li');
+    li.className = 'scan-in flex items-center justify-between text-sm bg-panel2 border border-line rounded-lg px-3 py-2';
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    li.innerHTML = `<span>${f.name} <span class="text-muted">— take</span> <span class="font-semibold">#${f.fallCount}</span></span>
+                     <span class="text-muted tnum">${time} · <span class="text-amber font-semibold">+10</span></span>`;
+    logEl.prepend(li);
+    while (logEl.children.length > 6) logEl.removeChild(logEl.lastChild);
+  }
+
+  function renderFigureList() {
+    figuresSection.classList.toggle('hidden', figures.length === 0);
+    figureList.innerHTML = '';
+    figures.forEach(f => {
+      const li = document.createElement('li');
+      li.className = 'flex items-center gap-2 bg-panel2 border border-line rounded-lg px-3 py-2';
+      const meta = f.ref ? STATE_META[f.state] : { color: '#8AA0B4', dot: 'bg-muted', label: 'Not locked' };
+      const pct = f.ref ? Math.round((f.lastRatio || 0) * 100) : null;
+      li.innerHTML = `
+        <span class="w-2 h-2 rounded-full ${meta.dot} shrink-0"></span>
+        <button data-rename="${f.id}" class="text-sm font-medium flex-1 text-left truncate">${f.name}</button>
+        <span class="text-xs text-muted tnum w-16 text-right">${f.ref ? (meta.label + (pct!==null ? ' · '+pct+'%' : '')) : 'Not locked'}</span>
+        <button data-remove="${f.id}" class="text-muted text-lg leading-none px-1">&times;</button>
+      `;
+      figureList.appendChild(li);
+    });
+    figureList.querySelectorAll('[data-rename]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const f = figures.find(x => x.id === Number(btn.dataset.rename));
+        if (!f) return;
+        const name = prompt('Rename figure', f.name);
+        if (name && name.trim()) { f.name = name.trim().slice(0, 24); renderFigureList(); }
+      });
+    });
+    figureList.querySelectorAll('[data-remove]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        figures = figures.filter(x => x.id !== Number(btn.dataset.remove));
+        renderFigureList();
+        updateLockBtnState();
+        updateAggregateStatus();
+      });
+    });
+  }
+
+  function updateLockBtnState() {
+    const has = figures.length > 0;
+    lockBtn.disabled = !has || locking;
+    lockBtn.classList.toggle('bg-panel2', !has);
+    lockBtn.classList.toggle('text-muted', !has);
+    lockBtn.classList.toggle('border-line', !has);
+    lockBtn.classList.toggle('bg-amber', has);
+    lockBtn.classList.toggle('text-ink', has);
+    lockBtn.classList.toggle('border-transparent', has);
+    lockBtn.textContent = locking ? 'Locking…' : 'Lock Stances';
+  }
+
+  function showHint(text) {
+    hintText.textContent = text;
+    hintBar.classList.remove('hidden');
+  }
+  function hideHint() { hintBar.classList.add('hidden'); }
+
+  function refreshHint() {
+    if (!cameraLive) { hideHint(); return; }
+    if (addMode) { showHint('Drag a box around one figure, on its mark.'); return; }
+    if (locking) { showHint('Hold everything still — locking stances…'); return; }
+    if (figures.length === 0) { showHint('Tap "+ Add Figure" then draw a box around each one.'); return; }
+    if (figures.some(f => !f.ref)) { showHint('Tap "Lock Stances" once every figure is standing.'); return; }
+    hideHint();
+  }
+
+  // ---------- Coordinate mapping ----------
+  function pointerToVideoCoords(e) {
+    const rect = overlay.getBoundingClientRect();
+    const scaleX = overlay.width / rect.width;
+    const scaleY = overlay.height / rect.height;
+    return {
+      x: Math.min(overlay.width, Math.max(0, (e.clientX - rect.left) * scaleX)),
+      y: Math.min(overlay.height, Math.max(0, (e.clientY - rect.top) * scaleY)),
+    };
+  }
+
+  function getProcRect(f) {
+    const px = Math.max(0, Math.round(f.rect.x * PROC_W));
+    const py = Math.max(0, Math.round(f.rect.y * PROC_H));
+    const pw = Math.max(4, Math.min(PROC_W - px, Math.round(f.rect.w * PROC_W)));
+    const ph = Math.max(4, Math.min(PROC_H - py, Math.round(f.rect.h * PROC_H)));
+    return { px, py, pw, ph };
+  }
+
+  // ---------- Drawing ROI boxes ----------
+  overlay.addEventListener('pointerdown', (e) => {
+    if (!addMode) return;
+    dragging = true;
+    dragStart = pointerToVideoCoords(e);
+    dragCurrent = dragStart;
+    overlay.setPointerCapture(e.pointerId);
+  });
+  overlay.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    dragCurrent = pointerToVideoCoords(e);
+  });
+  overlay.addEventListener('pointerup', () => {
+    if (!dragging) return;
+    dragging = false;
+    finalizeBox();
+  });
+  overlay.addEventListener('pointercancel', () => { dragging = false; });
+
+  function finalizeBox() {
+    const x0 = Math.min(dragStart.x, dragCurrent.x), x1 = Math.max(dragStart.x, dragCurrent.x);
+    const y0 = Math.min(dragStart.y, dragCurrent.y), y1 = Math.max(dragStart.y, dragCurrent.y);
+    const wPx = x1 - x0, hPx = y1 - y0;
+    addMode = false;
+    addFigureBtn.classList.remove('bg-amber', 'text-ink', 'border-transparent');
+    addFigureBtn.classList.add('bg-panel2', 'text-paper', 'border-line');
+    overlay.style.cursor = 'default';
+    if (wPx < 24 || hPx < 24) { refreshHint(); return; } // too small, ignore
+    const rect = { x: x0 / overlay.width, y: y0 / overlay.height, w: wPx / overlay.width, h: hPx / overlay.height };
+    figures.push({
+      id: nextId++, name: `Figure ${figures.length + 1}`, rect,
+      ref: null, procRect: null, state: 'standing', history: [],
+      cooldownEnd: 0, returnSince: null, lastRatio: 0, lastBBox: null, fallCount: 0,
+    });
+    renderFigureList();
+    updateLockBtnState();
+    refreshHint();
+    updateAggregateStatus();
+  }
+
+  addFigureBtn.addEventListener('click', () => {
+    addMode = !addMode;
+    dragging = false;
+    addFigureBtn.classList.toggle('bg-amber', addMode);
+    addFigureBtn.classList.toggle('text-ink', addMode);
+    addFigureBtn.classList.toggle('border-transparent', addMode);
+    addFigureBtn.classList.toggle('bg-panel2', !addMode);
+    addFigureBtn.classList.toggle('text-paper', !addMode);
+    addFigureBtn.classList.toggle('border-line', !addMode);
+    addFigureBtn.textContent = addMode ? 'Cancel' : '+ Add Figure';
+    overlay.style.cursor = addMode ? 'crosshair' : 'default';
+    refreshHint();
+  });
+
+  clearFiguresBtn.addEventListener('click', () => {
+    figures = [];
+    renderFigureList();
+    updateLockBtnState();
+    refreshHint();
+    updateAggregateStatus();
+  });
+
+  // ---------- Calibration ----------
+  async function lockStances() {
+    if (figures.length === 0 || locking) return;
+    locking = true;
+    updateLockBtnState();
+    refreshHint();
+
+    const sums = figures.map(f => {
+      f.procRect = getProcRect(f);
+      return new Float64Array(f.procRect.pw * f.procRect.ph);
+    });
+
+    // let auto-exposure settle a beat before sampling
+    await new Promise(r => setTimeout(r, 150));
+
+    for (let i = 0; i < CALIBRATION_FRAMES; i++) {
+      await new Promise(r => requestAnimationFrame(r));
+      pctx.drawImage(video, 0, 0, PROC_W, PROC_H);
+      const data = pctx.getImageData(0, 0, PROC_W, PROC_H).data;
+      figures.forEach((f, fi) => {
+        const { px, py, pw, ph } = f.procRect;
+        let idx = 0;
+        for (let yy = 0; yy < ph; yy++) {
+          for (let xx = 0; xx < pw; xx++) {
+            const p = ((py + yy) * PROC_W + (px + xx)) * 4;
+            const lum = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+            sums[fi][idx] += lum;
+            idx++;
+          }
+        }
+      });
+    }
+
+    figures.forEach((f, fi) => {
+      const arr = sums[fi];
+      const ref = new Float32Array(arr.length);
+      for (let i = 0; i < arr.length; i++) ref[i] = arr[i] / CALIBRATION_FRAMES;
+      f.ref = ref;
+      f.state = 'standing'; f.history = []; f.cooldownEnd = 0; f.returnSince = null;
+      f.lastRatio = 0; f.lastBBox = null;
+    });
+
+    locking = false;
+    updateLockBtnState();
+    renderFigureList();
+    refreshHint();
+    updateAggregateStatus();
+  }
+  lockBtn.addEventListener('click', lockStances);
+
+  // ---------- Fall detection ----------
+  function triggerFall(f) {
+    f.fallCount += 1; score += 10; fallCount += 1;
+    f.state = 'fall';
+    flashScreen(); playBeep(); updateScoreUI(); logTake(f);
+    f.cooldownEnd = performance.now() + COOLDOWN_MS;
+    setTimeout(() => { if (f.state === 'fall') f.state = 'cooldown'; }, 250);
+  }
+
+  function afterCooldown(f) {
+    const last = f.history[f.history.length - 1];
+    if (last && last.ratio > RETURN_RATIO) { f.returnSince = null; f.state = 'down'; }
+    else { f.state = 'standing'; }
+  }
+
+  function processFigure(f, data, now) {
+    const { px, py, pw, ph } = f.procRect;
+    let changed = 0, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const willAdapt = f.state === 'standing';
+    let idx = 0;
+    for (let yy = 0; yy < ph; yy++) {
+      for (let xx = 0; xx < pw; xx++) {
+        const p = ((py + yy) * PROC_W + (px + xx)) * 4;
+        const lum = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+        const diff = lum - f.ref[idx];
+        if (Math.abs(diff) > diffThreshold) {
+          changed++;
+          if (xx < minX) minX = xx; if (xx > maxX) maxX = xx;
+          if (yy < minY) minY = yy; if (yy > maxY) maxY = yy;
+        } else if (willAdapt) {
+          f.ref[idx] = f.ref[idx] * (1 - ADAPT_ALPHA) + lum * ADAPT_ALPHA;
+        }
+        idx++;
+      }
+    }
+
+    const total = pw * ph;
+    const ratio = changed / total;
+    f.lastRatio = ratio;
+    let aspect = 0, bbox = null;
+    if (ratio > MIN_BLOB_RATIO) {
+      const w = Math.max(1, maxX - minX), h = Math.max(1, maxY - minY);
+      aspect = w / h;
+      bbox = { x: px + minX, y: py + minY, w, h };
+    }
+    f.lastBBox = bbox;
+
+    f.history.push({ t: now, ratio });
+    f.history = f.history.filter(h => now - h.t <= HISTORY_WINDOW_MS);
+
+    if (f.state === 'standing') {
+      let spikeDelta = 0;
+      if (f.history.length >= 2) {
+        const minRatio = Math.min(...f.history.map(h => h.ratio));
+        spikeDelta = ratio - minRatio;
+      }
+      const strongHit = spikeDelta > RATIO_SPIKE_STRONG;
+      const weakHit = spikeDelta > RATIO_SPIKE_WEAK && aspect > HORIZONTAL_ASPECT;
+      if (strongHit || weakHit) triggerFall(f);
+    } else if (f.state === 'down') {
+      if (ratio < RETURN_RATIO) {
+        if (!f.returnSince) f.returnSince = now;
+        else if (now - f.returnSince > RETURN_HOLD_MS) { f.returnSince = null; f.state = 'standing'; }
+      } else f.returnSince = null;
+    } else if (f.state === 'cooldown') {
+      if (now >= f.cooldownEnd) afterCooldown(f);
+    }
+  }
+
+  // ---------- Overlay drawing ----------
+  function drawFigureBox(f) {
+    const ox = f.rect.x * overlay.width, oy = f.rect.y * overlay.height;
+    const ow = f.rect.w * overlay.width, oh = f.rect.h * overlay.height;
+    const calibrated = !!f.ref;
+    const meta = calibrated ? STATE_META[f.state] : null;
+    const color = calibrated ? meta.color : '#8AA0B4';
+
+    octx.lineWidth = calibrated ? 2.5 : 2;
+    octx.strokeStyle = color;
+    if (!calibrated) octx.setLineDash([7, 6]); else octx.setLineDash([]);
+    octx.strokeRect(ox, oy, ow, oh);
+    octx.setLineDash([]);
+
+    const label = calibrated
+      ? `${f.name} · ${Math.round((f.lastRatio || 0) * 100)}%`
+      : `${f.name} · not locked`;
+    octx.font = '600 13px Inter, sans-serif';
+    const padX = 6, padY = 4;
+    const textW = octx.measureText(label).width;
+    const boxY = Math.max(0, oy - 22);
+    octx.fillStyle = 'rgba(11,15,20,0.75)';
+    octx.fillRect(ox, boxY, textW + padX * 2, 20);
+    octx.fillStyle = color;
+    octx.fillText(label, ox + padX, boxY + 14);
+  }
+
+  function drawDragBox() {
+    if (!dragging) return;
+    const x0 = Math.min(dragStart.x, dragCurrent.x), y0 = Math.min(dragStart.y, dragCurrent.y);
+    const w = Math.abs(dragCurrent.x - dragStart.x), h = Math.abs(dragCurrent.y - dragStart.y);
+    octx.setLineDash([6, 4]);
+    octx.strokeStyle = '#F5B942';
+    octx.lineWidth = 2;
+    octx.strokeRect(x0, y0, w, h);
+    octx.setLineDash([]);
+  }
+
+  // ---------- Main loop ----------
+  function tick(now) {
+    if (!cameraLive) return;
+    pctx.drawImage(video, 0, 0, PROC_W, PROC_H);
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+
+    const anyCalibrated = figures.some(f => f.ref);
+    if (anyCalibrated && !locking) {
+      const data = pctx.getImageData(0, 0, PROC_W, PROC_H).data;
+      figures.forEach(f => { if (f.ref) processFigure(f, data, now); });
+    }
+    figures.forEach(drawFigureBox);
+    drawDragBox();
+    updateAggregateStatus();
+    if (figures.length) renderFigureListLite();
+
+    rafId = requestAnimationFrame(tick);
+  }
+
+  // Lightweight periodic refresh of the live % readouts without full re-render churn
+  let lastListRefresh = 0;
+  function renderFigureListLite() {
+    const now = performance.now();
+    if (now - lastListRefresh < 300) return;
+    lastListRefresh = now;
+    renderFigureList();
+  }
+
+  // ---------- Camera lifecycle ----------
+  function showIdleMessage(title, msg) {
+    idleTitle.textContent = title;
+    idleMsg.textContent = msg;
+    idleOverlay.classList.remove('hidden');
+  }
+
+  async function startCamera() {
+    startBtn.disabled = true;
+    startBtn.textContent = 'Starting…';
+    try {
+      showIdleMessage('CAMERA STANDS BY', 'Requesting camera access…');
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 720 }, height: { ideal: 960 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+
+      idleOverlay.classList.add('hidden');
+      startBtn.classList.add('hidden');
+      stopBtn.classList.remove('hidden');
+      startBtn.disabled = false;
+      startBtn.textContent = 'Start Camera';
+
+      cameraLive = true;
+      refreshHint();
+      updateAggregateStatus();
+      rafId = requestAnimationFrame(tick);
+    } catch (err) {
+      startBtn.disabled = false;
+      startBtn.textContent = 'Start Camera';
+      let title = 'CAMERA UNAVAILABLE', msg = 'Something went wrong starting the camera. Please try again.';
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        title = 'CAMERA ACCESS DENIED';
+        msg = 'Enable camera permissions for this site in your browser settings, then reload the page and try again.';
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        title = 'NO CAMERA FOUND'; msg = 'We couldn\'t find a camera on this device. Connect one and try again.';
+      } else if (err.name === 'NotReadableError') {
+        title = 'CAMERA IN USE'; msg = 'Your camera may be in use by another app. Close it and try again.';
+      }
+      showIdleMessage(title, msg);
+      console.error(err);
+    }
+  }
+
+  function stopCamera() {
+    if (rafId) cancelAnimationFrame(rafId);
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    cameraLive = false;
+    addMode = false; dragging = false;
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+    startBtn.classList.remove('hidden');
+    stopBtn.classList.add('hidden');
+    hideHint();
+    updateAggregateStatus();
+    showIdleMessage('CAMERA STANDS BY', 'Start the camera, box each figure, then lock their stances. Runs entirely on your device — nothing is uploaded.');
+  }
+
+  // ---------- Score reset ----------
+  resetScoreBtn.addEventListener('click', () => {
+    score = 0; fallCount = 0;
+    figures.forEach(f => { f.fallCount = 0; });
+    updateScoreUI();
+    ringSweep.style.strokeDashoffset = RING_CIRC;
+    logEl.innerHTML = '<li data-placeholder="true" class="text-sm text-muted">No takes recorded yet. Land a fall to start the log.</li>';
+  });
+
+  // ---------- Wire up ----------
+  startBtn.addEventListener('click', startCamera);
+  stopBtn.addEventListener('click', stopCamera);
+  sensSlider.addEventListener('input', () => {
+    const v = Number(sensSlider.value);
+    sensVal.textContent = v;
+    // slider 1 (least sensitive) -> threshold ~65, slider 100 (most sensitive) -> threshold ~8
+    diffThreshold = Math.round(65 - (v - 1) * (57 / 99));
+  });
+  sensSlider.dispatchEvent(new Event('input'));
+
+  updateAggregateStatus();
+  updateLockBtnState();
+  ringSweep.style.strokeDashoffset = RING_CIRC;
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showIdleMessage('CAMERA UNSUPPORTED', 'This browser doesn\'t support camera access. Try the latest Chrome, Safari, or Edge.');
+    startBtn.disabled = true;
+  }
+})();
+</script>
+</body>
+</html>
